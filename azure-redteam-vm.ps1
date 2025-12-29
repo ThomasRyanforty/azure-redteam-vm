@@ -66,7 +66,7 @@ python -m pip install --upgrade pip pipx
 python -m pipx ensurepath
 
 # -------------------------
-# Git Repositories
+# Git Repositories (clone or update)
 # -------------------------
 Set-Location C:\Tools\Azure
 
@@ -93,7 +93,17 @@ $repos = @(
 )
 
 foreach ($repo in $repos) {
-    git clone $repo
+    $repoName = [IO.Path]::GetFileNameWithoutExtension($repo)
+    $destPath = Join-Path "C:\Tools\Azure" $repoName
+
+    if (Test-Path "$destPath\.git") {
+        Push-Location $destPath
+        git pull --ff-only
+        Pop-Location
+    }
+    else {
+        git clone $repo
+    }
 }
 
 # -------------------------
@@ -141,31 +151,34 @@ foreach ($mod in $modules) {
     Install-Module $mod -Repository PSGallery -Force -Confirm:$false
 }
 
-# -------------------------
-# PowerShell Profile
-# -------------------------
+# --- Ensure PowerShell profile exists and write content (UTF8) ---
 $profileDir  = "$env:USERPROFILE\Documents\PowerShell"
 $profileFile = "$profileDir\profile.ps1"
 
 New-Item -ItemType Directory -Path $profileDir -Force | Out-Null
 
-if (-not (Test-Path $profileFile)) {
 @'
+# --- Delay to allow CTT profile + PSReadLine to finish loading ---
 Register-EngineEvent PowerShell.OnIdle -Action {
     Set-PSReadLineKeyHandler -Key Ctrl+u -Function BackwardDeleteLine
 } | Out-Null
 
+# --- Auto start transcript on session start ---
 $TranscriptFile = "$env:USERPROFILE\Desktop\powershell-logs\powershell_log_$($env:USERNAME)_$(Get-Date -Format yyyy-MM-dd).txt"
 Start-Transcript -Path $TranscriptFile -Append
 
+# --- Auto stop transcript on session exit ---
 Register-EngineEvent PowerShell.Exiting -Action {
     try { Stop-Transcript | Out-Null } catch { }
 } | Out-Null
-'@ | Out-File -Encoding UTF8 $profileFile
-}
+
+# --- Change Startup Path ---
+Set-Location -Path "C:\Tools\Azure"
+'@ | Out-File -Encoding UTF8 -Force $profileFile
 
 # -------------------------
 # Restart PowerShell (Windows Terminal, PowerShell 7, Admin)
 # -------------------------
 Start-Process "wt.exe" -ArgumentList "pwsh" -Verb RunAs
 exit
+
