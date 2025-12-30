@@ -7,13 +7,8 @@
 # Ensure Winget Exists
 # -------------------------
 if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-    Write-Host "[*] winget not found – installing App Installer"
-
     $wingetBundle = "$env:TEMP\AppInstaller.msixbundle"
-    Invoke-WebRequest `
-        https://aka.ms/getwinget `
-        -OutFile $wingetBundle
-
+    Invoke-WebRequest https://aka.ms/getwinget -OutFile $wingetBundle
     Add-AppxPackage -Path $wingetBundle
     Start-Sleep -Seconds 10
 }
@@ -27,36 +22,39 @@ New-Item -ItemType Directory -Path "$env:USERPROFILE\Desktop\powershell-logs" -F
 # -------------------------
 # Defender Exclusions
 # -------------------------
-Set-MpPreference -ExclusionPath `
-"C:\Tools\*", `
-"C:\Users\*\source\*"
+try {
+    Set-MpPreference -ExclusionPath "C:\Tools\*", "C:\Users\*\source\*"
+} catch { }
 
 # -------------------------
 # .NET Framework 4.7.2+
 # -------------------------
-$netRelease = (Get-ItemProperty `
-"HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" `
--ErrorAction SilentlyContinue).Release
-
+$netRelease = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" -ErrorAction SilentlyContinue).Release
 if (-not $netRelease -or $netRelease -lt 461808) {
-    winget install -e --id Microsoft.DotNet.Framework.DeveloperPack_4 `
-    --accept-package-agreements --accept-source-agreements
+    winget install -e --id Microsoft.DotNet.Framework.DeveloperPack_4 --accept-package-agreements --accept-source-agreements
 }
 
 # -------------------------
 # Git (if missing)
 # -------------------------
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    winget install -e --id Git.Git `
-    --accept-package-agreements --accept-source-agreements
+    winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements
 }
 
 # -------------------------
 # Python (if missing)
 # -------------------------
 if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
-    winget install -e --id Python.Python.3.13 `
-    --accept-package-agreements --accept-source-agreements
+    winget install -e --id Python.Python.3.13 --accept-package-agreements --accept-source-agreements
+}
+
+# -------------------------
+# Azure CLI (if missing)
+# -------------------------
+if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
+    winget install -e --id Microsoft.AzureCLI --accept-package-agreements --accept-source-agreements
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" +
+                [System.Environment]::GetEnvironmentVariable("Path","User")
 }
 
 # -------------------------
@@ -93,34 +91,51 @@ $repos = @(
 )
 
 foreach ($repo in $repos) {
-    $repoName = [IO.Path]::GetFileNameWithoutExtension($repo)
-    $destPath = Join-Path "C:\Tools\Azure" $repoName
+    $name = [IO.Path]::GetFileNameWithoutExtension($repo)
+    $path = Join-Path "C:\Tools\Azure" $name
 
-    if (Test-Path "$destPath\.git") {
-        Push-Location $destPath
+    if (Test-Path "$path\.git") {
+        Push-Location $path
         git pull --ff-only
         Pop-Location
-    }
-    else {
+    } else {
         git clone $repo
     }
 }
 
 # -------------------------
-# TokenTactics EST Fork
+# TokenTactics EST Fork (idempotent)
 # -------------------------
 New-Item -ItemType Directory -Path "C:\Tools\Azure\TokenTacticsEST" -Force | Out-Null
-Set-Location "C:\Tools\Azure\TokenTacticsEST"
-git clone https://github.com/rotarydrone/TokenTactics
+if (-not (Test-Path "C:\Tools\Azure\TokenTacticsEST\TokenTactics\.git")) {
+    Set-Location "C:\Tools\Azure\TokenTacticsEST"
+    git clone https://github.com/rotarydrone/TokenTactics
+}
 Set-Location C:\Tools\Azure
 
 # -------------------------
-# GraphSpy
+# GraphSpy (idempotent)
 # -------------------------
-git clone https://github.com/RedByte1337/GraphSpy
-Set-Location "C:\Tools\Azure\GraphSpy"
-python -m pip install -r requirements.txt
+if (-not (Test-Path "C:\Tools\Azure\GraphSpy\.git")) {
+    git clone https://github.com/RedByte1337/GraphSpy
+    Set-Location "C:\Tools\Azure\GraphSpy"
+    python -m pip install -r requirements.txt
+}
 Set-Location C:\Tools\Azure
+
+# -------------------------
+# AzureHound v2.8.2 (renamed extraction)
+# -------------------------
+$azhndZip = "C:\Tools\Azure\azhnd-win-amd64.zip"
+$azhndDir = "C:\Tools\Azure\azhnd"
+
+if (-not (Test-Path $azhndDir)) {
+    Invoke-WebRequest `
+        "https://github.com/SpecterOps/AzureHound/releases/download/v2.8.2/AzureHound_v2.8.2_windows_amd64.zip" `
+        -OutFile $azhndZip
+    Expand-Archive $azhndZip -DestinationPath $azhndDir
+    Remove-Item $azhndZip
+}
 
 # -------------------------
 # GraphGather.py
@@ -132,7 +147,10 @@ Invoke-WebRequest `
 # -------------------------
 # PowerShell Modules
 # -------------------------
-Install-Module PowerShellGet -Force -Confirm:$false
+if (-not (Get-Module -ListAvailable PowerShellGet)) {
+    Install-Module PowerShellGet -Force -Confirm:$false
+}
+
 Install-Module AADInternals -Force -Confirm:$false
 Import-Module AADInternals
 
@@ -151,34 +169,30 @@ foreach ($mod in $modules) {
     Install-Module $mod -Repository PSGallery -Force -Confirm:$false
 }
 
-# --- Ensure PowerShell profile exists and write content (UTF8) ---
+# -------------------------
+# PowerShell Profile
+# -------------------------
 $profileDir  = "$env:USERPROFILE\Documents\PowerShell"
 $profileFile = "$profileDir\profile.ps1"
-
 New-Item -ItemType Directory -Path $profileDir -Force | Out-Null
 
 @'
-# --- Delay to allow CTT profile + PSReadLine to finish loading ---
 Register-EngineEvent PowerShell.OnIdle -Action {
     Set-PSReadLineKeyHandler -Key Ctrl+u -Function BackwardDeleteLine
 } | Out-Null
 
-# --- Auto start transcript on session start ---
 $TranscriptFile = "$env:USERPROFILE\Desktop\powershell-logs\powershell_log_$($env:USERNAME)_$(Get-Date -Format yyyy-MM-dd).txt"
 Start-Transcript -Path $TranscriptFile -Append
 
-# --- Auto stop transcript on session exit ---
 Register-EngineEvent PowerShell.Exiting -Action {
     try { Stop-Transcript | Out-Null } catch { }
 } | Out-Null
 
-# --- Change Startup Path ---
 Set-Location -Path "C:\Tools\Azure"
 '@ | Out-File -Encoding UTF8 -Force $profileFile
 
 # -------------------------
-# Restart PowerShell (Windows Terminal, PowerShell 7, Admin)
+# Restart PowerShell (Windows Terminal, PS7, Admin)
 # -------------------------
 Start-Process "wt.exe" -ArgumentList "pwsh" -Verb RunAs
 exit
-
